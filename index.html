@@ -20,7 +20,7 @@ const q = new URLSearchParams(location.search);
 const WORD = 'ЛЮБЛЮ♥';             // з цього складається квітка
 const NAME = 'АНІЧКУ';              // не малюється: видно лише через різний напрям руху (кінетична ілюзія)
 const LOOP = 18.5, REVEAL_AT = 6.6, FADE_AT = 14;
-const SPIN = 26, GRAIN = .17, HINT = .14;  // px/с по колу; контраст зерна; ледь помітна підказка яскравістю
+const SPIN = 26, GRAIN = .17, HINT = .2;  // px/с по колу; контраст зерна; ледь помітна підказка яскравістю
 const LAYERS = [[3,.30],[4,.42],[5,.55],[5,.68],[6,.81],[7,.93],[7,1.04]];  // [пелюсток, довжина]
 const CELL = 3;                       // px: сітка глибини й м’якої заливки під словами
 const FONT = 8.6, STEP = 6.3, LINE = 9.2;  // px: кегль, крок літер уздовж пелюстки, відстань між рядками
@@ -209,7 +209,7 @@ function paint(x, y, v, time, reveal){
   const flat = mix(v, .55, .15 * reveal) + (inName ? HINT : -HINT * .5) * reveal;
   const s = clamp(flat + (h > 127 ? GRAIN : -GRAIN) * reveal);
   const col = COLORS[s * (SHADES - 1) | 0];
-  const warm = inName ? .12 * reveal : 0;       // легкий теплий відтінок, щоб слово читалось впевненіше
+  const warm = inName ? .22 * reveal : 0;       // легкий теплий відтінок, щоб слово читалось впевненіше
   out[0] = mix(col[0], 255, warm); out[1] = mix(col[1], 206, warm); out[2] = mix(col[2], 180, warm);
 }
 
