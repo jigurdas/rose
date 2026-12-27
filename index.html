@@ -8,6 +8,7 @@
   html,body{margin:0;height:100%;overflow:hidden;background:#190610}
   body{background:radial-gradient(circle farthest-side at 50% 46%,#54102a,#2d0a19 75%,#190610 130%)}
   canvas{position:fixed;left:0;top:0;width:100%;height:100%}
+  #c{touch-action:none;cursor:grab}
   #g{mix-blend-mode:screen;opacity:.3;pointer-events:none}
 </style>
 </head>
@@ -142,7 +143,7 @@ function build(t){
   const pitch = mix(.26, 1.08, ease((t - 2) / 4.6));      // бутон видно збоку, квітку — згори
   cp = Math.cos(pitch); sp = Math.sin(pitch);
   const lift = mix(.62, .12, bloom);
-  const yaw = .18 * t, sway = Math.sin(t * .9) * .045 * (1 - ease((t - 5.5) / 1.5));
+  const yaw = .18 * t + spin, sway = Math.sin(t * .9) * .045 * (1 - ease((t - 5.5) / 1.5));
   const scale = S * zoom;
   zbuf.fill(-1e9); shade.fill(-1);
   const petals = [];
@@ -289,6 +290,43 @@ function heart(f, t, alpha, put = blit){
   }
 }
 
+// взаємодія: свайп крутить квітку (з інерцією), тап пускає сердечка
+let spin = 0, vel = 0, grab = null, bursts = [];
+function sparks(now){
+  bursts = bursts.filter(b => now - b.t0 < 1.6);
+  fx.setTransform(DPR, 0, 0, DPR, 0, 0); fx.textAlign = 'center'; fx.textBaseline = 'middle';
+  for (const b of bursts) {
+    const k = now - b.t0;
+    fx.globalAlpha = clamp(1.6 - k);
+    for (let i = 0; i < 22; i++) {
+      const ang = i * 2.39996 + rand(i + 5), v = 50 + 130 * rand(i + b.seed);
+      fx.font = `${14 + 16 * rand(i + 17) | 0}px sans-serif`;
+      fx.fillStyle = ['#ffd646', '#ff96b4', '#ffe1e8'][i % 3];
+      fx.fillText('♥', b.x + Math.cos(ang) * v * k, b.y + Math.sin(ang) * v * k + 90 * k * k);
+    }
+  }
+  fx.globalAlpha = 1; fx.setTransform(1, 0, 0, 1, 0, 0);
+}
+flower.addEventListener('pointerdown', e => {
+  grab = { x: e.clientX, y: e.clientY, last: e.clientX, moved: false }; vel = 0;
+  flower.setPointerCapture(e.pointerId);
+});
+flower.addEventListener('pointermove', e => {
+  if (!grab) return;
+  if (Math.hypot(e.clientX - grab.x, e.clientY - grab.y) > 8) grab.moved = true;
+  const d = (e.clientX - grab.last) * .011; grab.last = e.clientX;
+  if (grab.moved) { spin += d; vel = d; }
+});
+flower.addEventListener('pointerup', e => {
+  if (grab && !grab.moved) {
+    bursts.push({ x: e.clientX, y: e.clientY, t0: performance.now() / 1000, seed: bursts.length * 31 + 2 });
+    if (bursts.length > 5) bursts.shift();
+    window.Telegram?.WebApp?.HapticFeedback?.impactOccurred?.('light');
+  }
+  grab = null;
+});
+flower.addEventListener('pointercancel', () => grab = null);
+
 let parts = null;
 function drawFlower(t){
   buf.fill(0);
@@ -324,6 +362,7 @@ function drawFlower(t){
     }
   }
   fx.putImageData(image, 0, 0);
+  sparks(performance.now() / 1000);
 }
 
 function petalsFall(time){
@@ -339,6 +378,7 @@ function petalsFall(time){
 }
 
 function draw(time){
+  if (!grab) { spin += vel; vel *= .94; }
   drawFlower(time % LOOP);
   gx.clearRect(0, 0, glow.width, glow.height); gx.drawImage(flower, 0, 0, glow.width, glow.height);
   petalsFall(time);
@@ -346,12 +386,16 @@ function draw(time){
 
 resize(); addEventListener('resize', () => { resize(); parts = null; if (still !== null) draw(still); });
 window.Telegram?.WebApp?.expand?.();
+window.Telegram?.WebApp?.disableVerticalSwipes?.();   // щоб свайп по квітці не закривав апку
 const still = q.has('t') ? +q.get('t') : matchMedia('(prefers-reduced-motion: reduce)').matches ? 9.5 : null;
 if (q.has('bench')) {   // середній час кадру, мс: для перевірки продуктивності
   grid(); let s0 = performance.now(); for (let i = 0; i < 5; i++) build(9); const bt = (performance.now() - s0) / 5 | 0;
   document.title = 'build:' + bt + ' ' + [1, 4, 5.5, 9, 12].map(t => { draw(t); const s = performance.now(); for (let i = 0; i < 5; i++) draw(t + i * .016); return t + 's:' + ((performance.now() - s) / 5 | 0); }).join(' ');
 }
-else if (still !== null) draw(still);
+else if (still !== null) {
+  if (q.has('demo')) { spin = 1.2; bursts.push({ x: W * .5, y: H * .28, t0: performance.now() / 1000 - .5, seed: 2 }); }
+  draw(still);
+}
 else { const t0 = performance.now(); (function tick(now){ draw(Math.max(0, now - t0) / 1000); requestAnimationFrame(tick); })(t0); }
 </script>
 </body>
