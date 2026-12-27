@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>роза</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#190610}
+  body{background:radial-gradient(circle farthest-side at 50% 46%,#54102a,#2d0a19 75%,#190610 130%)}
+  canvas{position:fixed;left:0;top:0;width:100%;height:100%}
+  #g{mix-blend-mode:screen;opacity:.3;pointer-events:none}
+</style>
+</head>
+<body>
+<canvas id="c" role="img" aria-label="Троянда зі слів «люблю» розкривається, і в ній проступає ім'я Анічку"></canvas><canvas id="g" aria-hidden="true"></canvas>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script>
+'use strict';
+const q = new URLSearchParams(location.search);
+const WORD = 'ЛЮБЛЮ♥';             // з цього складається квітка
+const NAME = 'АНІЧКУ';              // не малюється: видно лише через різний напрям руху (кінетична ілюзія)
+const LOOP = 18.5, REVEAL_AT = 6.6, FADE_AT = 14;
+const SPIN = 26, GRAIN = .17, HINT = .14;  // px/с по колу; контраст зерна; ледь помітна підказка яскравістю
+const LAYERS = [[3,.30],[4,.42],[5,.55],[5,.68],[6,.81],[7,.93],[7,1.04]];  // [пелюсток, довжина]
+const CELL = 3;                       // px: сітка глибини й м’якої заливки під словами
+const FONT = 8.6, STEP = 6.3, LINE = 9.2;  // px: кегль, крок літер уздовж пелюстки, відстань між рядками
+const ANGLES = 48, sheets = [], placed = []
+
+const flower = document.getElementById('c'), fx = flower.getContext('2d');
+const glow = document.getElementById('g'), gx = glow.getContext('2d');
+let W, H, DPR, S, CX, CY, CW, CH, COLS, ROWS, zbuf, shade, mask, image, buf, atlas;
+const masks = new Map();
+
+const SHADES = 48;
+const RAMP = [[0,[74,6,24]],[.3,[140,14,42]],[.55,[205,32,66]],[.75,[238,88,112]],[.9,[250,165,178]],[1,[255,232,236]]];
+const COLORS = Array.from({ length: SHADES }, (_, s) => {
+  const x = s / (SHADES - 1);
+  let i = 1; while (i < RAMP.length - 1 && x > RAMP[i][0]) i++;
+  const [a, ca] = RAMP[i-1], [b, cb] = RAMP[i], t = (x - a) / (b - a);
+  return ca.map((c, j) => c + (cb[j] - c) * t);
+});
+
+const clamp = x => x < 0 ? 0 : x > 1 ? 1 : x;
+const ease = x => (x = clamp(x), x * x * (3 - 2 * x));
+const mix = (a, b, t) => a + (b - a) * t;
+const rand = i => Math.abs(Math.sin(i * 127.1 + 311.7) * 43758.5453) % 1;
+
+function resize(){
+  DPR = Math.min(2, devicePixelRatio || 1);
+  W = flower.clientWidth; H = flower.clientHeight;
+  flower.width = Math.round(W * DPR); flower.height = Math.round(H * DPR);
+  glow.width = Math.ceil(W / 9); glow.height = Math.ceil(H / 9);
+  S = Math.min(W * .47, H * .40); CX = W / 2; CY = H * .46;
+  image = fx.createImageData(flower.width, flower.height); buf = new Uint32Array(image.data.buffer);
+  atlas = null; masks.clear();
+}
+
+// альфа-маски літер під різними кутами: літери лягають уздовж вигину пелюстки
+function glyphs(){
+  if (atlas) return atlas;
+  const size = Math.ceil(FONT * DPR * 1.5);
+  const c = document.createElement('canvas'); c.width = c.height = size;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#fff';
+  const letters = [...WORD];
+  return atlas = { size, n: letters.length, m: letters.map(ch => Array.from({ length: ANGLES }, (_, a) => {
+    g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, size, size);
+    g.translate(size / 2, size / 2); g.rotate(a / ANGLES * 2 * Math.PI);
+    g.font = `800 ${FONT * DPR}px system-ui,sans-serif`; g.fillText(ch, 0, FONT * DPR * .04, STEP * DPR * .96);
+    const d = g.getImageData(0, 0, size, size).data, m = new Uint8Array(size * size);
+    for (let i = 0; i < m.length; i++) m[i] = Math.min(255, d[i * 4 + 3] * 1.3);
+    return m;
+  })) };
+}
+
+// маска імені по клітинках: червоний канал — літери, зелений — темна облямівка навколо
+function nameMask(){
+  let m = masks.get(CW);
+  if (m) return m;
+  const c = document.createElement('canvas'); c.width = COLS; c.height = ROWS;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.setTransform(1 / CW, 0, 0, 1 / CH, 0, 0);
+  g.translate(CX, CY + S * .06); g.scale(1, 2.1);
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.font = '900 100px system-ui,sans-serif';
+  const size = 100 * Math.min(W * .86, S * 1.62) / g.measureText([...NAME].join('\u200A')).width;
+  g.font = `900 ${size}px system-ui,sans-serif`;
+  g.fillStyle = '#f00'; g.fillText([...NAME].join('\u200A'), 0, 0);
+  m = g.getImageData(0, 0, COLS, ROWS).data;
+  masks.set(CW, m); return m;
+}
+
+function grid(){
+  CW = CELL; CH = CELL; COLS = Math.ceil(W / CW); ROWS = Math.ceil(H / CH);
+  if (!zbuf || zbuf.length < COLS * ROWS) { zbuf = new Float32Array(COLS * ROWS); shade = new Float32Array(COLS * ROWS); }
+  atlas = glyphs(); mask = nameMask();
+}
+
+// накладаємо літеру поверх уже намальованого (змішування, а не заміна)
+function blit(letter, angle, x, y, r, g, b, alpha){
+  const size = atlas.size, m = atlas.m[letter][angle], fw = flower.width, fh = flower.height;
+  const x0 = Math.round(x * DPR - size / 2), y0 = Math.round(y * DPR - size / 2);
+  if (x0 < 0 || y0 < 0 || x0 + size > fw || y0 + size > fh) return;
+  const solid = (255 << 24) | (b << 16) | (g << 8) | r;
+  for (let j = 0, n = 0; j < size; j++) {
+    let p = (y0 + j) * fw + x0;
+    for (let i = 0; i < size; i++, n++, p++) {
+      const a = m[n] * alpha | 0;
+      if (!a) continue;
+      if (a > 250) { buf[p] = solid; continue; }
+      const d = buf[p], da = d >>> 24;
+      if (!da) { buf[p] = (a << 24) | (solid & 0xffffff); continue; }
+      const k = a / 255;
+      buf[p] = ((a + da * (1 - k)) << 24)
+        | (((d >> 16 & 255) + (b - (d >> 16 & 255)) * k) << 16)
+        | (((d >> 8 & 255) + (g - (d >> 8 & 255)) * k) << 8)
+        | ((d & 255) + (r - (d & 255)) * k);
+    }
+  }
+}
+
+// меридіан пелюстки: [радіус, висота] уздовж u; у бутоні кінчик загнутий усередину, у квітці — назовні
+function profile(layer, len, open01, n){
+  const open = .12 + layer * .185, out = new Float32Array((n + 1) * 2);
+  let r = .02, y = -.045 * layer;
+  const l = len * mix(.8 + .012 * layer, 1, open01);
+  for (let i = 0; i <= n; i++) {
+    const u = i / n;
+    const shut = mix(1.35, 0, ease(u * 2.1)) - ease((u - .5) / .5) * (1.05 - layer * .05);
+    const wide = mix(1.45, open, ease(u * 1.7)) + Math.max(0, u - .72) * 3.2 * (.25 + layer * .11);
+    const a = mix(shut, wide, open01);
+    out[i*2] = r; out[i*2+1] = y;
+    r = Math.max(.012 + layer * .006, r + Math.sin(a) * l / n); y += Math.cos(a) * l / n;
+  }
+  return out;
+}
+
+const bloomAt = t => ease((t - 2) / 5);
+let cp = 1, sp = 0;
+function build(t){
+  const bloom = bloomAt(t), zoom = mix(1.5, 1, ease((t - 1.6) / 3.2));
+  const pitch = mix(.26, 1.08, ease((t - 2) / 4.6));      // бутон видно збоку, квітку — згори
+  cp = Math.cos(pitch); sp = Math.sin(pitch);
+  const lift = mix(.62, .12, bloom);
+  const yaw = .18 * t, sway = Math.sin(t * .9) * .045 * (1 - ease((t - 5.5) / 1.5));
+  const scale = S * zoom;
+  zbuf.fill(-1e9); shade.fill(-1);
+  const petals = [];
+  LAYERS.forEach(([k, len], layer) => {
+    // зовнішні пелюстки відходять першими, серцевина — останньою
+    const own = ease((t - 2 - (6 - layer) * .38) / 2.9);
+    // щільність вибірки під розмір пелюстки та клітинки, щоб не було дірок
+    const n = Math.min(84, Math.max(20, Math.ceil(len * scale / CW * .8)));
+    const prof = profile(layer, len, own, n);
+    const half = Math.PI / k * mix(1.75, 1.18, own);
+    const row = (n + 1) * 3;
+    for (let i = 0; i < k; i++) {
+      const phi = 2 * Math.PI * i / k + layer * 1.13 + yaw;
+      const P = new Float32Array(row * (n + 1)), S3 = new Float32Array((n + 1) * (n + 1)).fill(-1);
+      petals.push({ P, S3, n, row, layer, i });
+      for (let iu = 0, o = 0; iu <= n; iu++) for (let iv = 0; iv <= n; iv++, o += 3) {
+        const u = iu / n, v = iv / n * 2 - 1;
+        const uu = u * (1 - .34 * v * v * u * u);               // округлий кінчик
+        const f = uu * n, j = Math.min(n - 1, f | 0), d = f - j;
+        const width = Math.pow(Math.sin(Math.PI * (.08 + .74 * uu)), .55);
+        const ang = phi + v * half * width;
+        const r = mix(prof[j*2], prof[j*2+2], d) * (1 + .11 * v + .05 * v * v) * (1 + .012 * i);
+        const y = mix(prof[j*2+1], prof[j*2+3], d) + (.012 * Math.sin(v * 7 + i * 2) + .006 * Math.sin(v * 17 + i)) * u;
+        const x = r * Math.cos(ang), z = r * Math.sin(ang);
+        P[o] = x + sway * y; P[o+1] = y * cp - z * sp; P[o+2] = y * sp + z * cp;   // P[o+2] — глибина
+      }
+      for (let iu = 0; iu <= n; iu++) for (let iv = 0; iv <= n; iv++) {
+        const o = iu * row + iv * 3;
+        const c = (CX + P[o] * scale) / CW | 0, l = (CY - P[o+1] * scale + S * lift) / CH | 0;
+        if (c < 0 || l < 0 || c >= COLS || l >= ROWS) continue;
+        const id = l * COLS + c;
+        if (P[o+2] <= zbuf[id] - .05) continue;
+        const a = iu < n ? o + row : o - row, b = iv < n ? o + 3 : o - 3;
+        const ax = P[a]-P[o], ay = P[a+1]-P[o+1], az = P[a+2]-P[o+2];
+        const bx = P[b]-P[o], by = P[b+1]-P[o+1], bz = P[b+2]-P[o+2];
+        const nx = ay*bz-az*by, ny = az*bx-ax*bz, nz = ax*by-ay*bx;
+        const nl = Math.sqrt(nx*nx + ny*ny + nz*nz) || 1;
+        const diff = Math.abs(nx * -.45 + ny * .62 + nz * .64) / nl;
+        const rim = 1 - Math.abs(nz) / nl;
+        const u = iu / n, v = Math.abs(iv / n * 2 - 1);
+        const edge = Math.max(ease((u - .89) / .09), ease((v - .85) / .11) * ease(u * 2 - .5));
+        const depth = .42 + .58 * ease(u * 1.5 - .1 + layer * .045);   // темніше в глибині чаші
+        const vein = .025 * Math.sin(v * 26 + u * 3) * u;
+        const tone = (rand(layer * 13 + i) - .5) * .26 * (1 - own);
+        const lum = S3[iu * (n + 1) + iv] = clamp((.08 + .66 * diff + .2 * rim * rim) * depth + edge * mix(.6, .36, own) + vein + tone);
+        if (P[o+2] <= zbuf[id]) continue;
+        zbuf[id] = P[o+2]; shade[id] = lum;
+      }
+    }
+  });
+  return { bloom, scale, lift, petals };
+}
+
+// світло йде по колу навколо серцевини: усередині імені в один бік, решта — в інший
+const out = [0, 0, 0];
+function paint(x, y, v, time, reveal){
+  const c = x / CW | 0, l = y / CH | 0;
+  const inName = mask[(l * COLS + c) * 4] > 127;
+  const dx = x - CX, dy = y - CY - S * .06, block = 5;
+  const ring = Math.round(Math.hypot(dx, dy) / block);
+  // однакова лінійна швидкість на всіх кільцях, інакше біля центру рух не видно
+  const arc = Math.atan2(dy, dx) * ring * block + (inName ? -1 : 1) * SPIN * Math.max(0, time - REVEAL_AT);
+  const h = Math.imul(Math.floor(arc / block) * 73856093 ^ ring * 19349663, 2654435761) >>> 24;
+  const flat = mix(v, .55, .15 * reveal) + (inName ? HINT : -HINT * .5) * reveal;
+  const s = clamp(flat + (h > 127 ? GRAIN : -GRAIN) * reveal);
+  const col = COLORS[s * (SHADES - 1) | 0];
+  const warm = inName ? .12 * reveal : 0;       // легкий теплий відтінок, щоб слово читалось впевненіше
+  out[0] = mix(col[0], 255, warm); out[1] = mix(col[1], 206, warm); out[2] = mix(col[2], 180, warm);
+}
+
+// м'яка темна заливка: дає об'єм і тіні між пелюстками
+function underlay(time, reveal, fade){
+  const fw = flower.width, fh = flower.height, a = (235 * fade | 0) << 24;
+  for (let l = 0; l < ROWS; l++) for (let c = 0; c < COLS; c++) {
+    const id = l * COLS + c, v = shade[id];
+    if (v < 0) continue;
+    paint((c + .5) * CW, (l + .5) * CH, v * .5, time, reveal);
+    const rgb = a | (out[2] * .72 << 16) | (out[1] * .72 << 8) | (out[0] * .72 | 0);
+    const x0 = Math.round(c * CW * DPR), x1 = Math.min(fw, Math.round((c + 1) * CW * DPR));
+    const y1 = Math.min(fh, Math.round((l + 1) * CH * DPR));
+    for (let y = Math.round(l * CH * DPR); y < y1; y++) buf.fill(rgb, y * fw + x0, y * fw + x1);
+  }
+}
+
+// рядки «люблю♥» уздовж кожної пелюстки та по її краю
+function words(f, time, reveal){
+  placed.length = 0;
+  const q5 = 4.6, qw = Math.ceil(W / q5) + 1, busy = new Uint8Array(qw * (Math.ceil(H / q5) + 1));
+  const { petals, scale, lift } = f, up = CY + S * lift;
+  for (const edges of [true, false]) for (const { P, S3, n, row, layer, i } of petals) {
+    const X = o => CX + P[o] * scale, Y = o => up - P[o+1] * scale;
+    let count = (layer * 2 + i) % atlas.n;
+    const line = (at, edge) => {                 // at(j) → індекс вузла сітки, j = 0..n
+      let px = X(at(0)), py = Y(at(0)), rest = STEP * .5;
+      for (let j = 1; j <= n; j++) {
+        const o = at(j), qx = X(o), qy = Y(o), len = Math.hypot(qx - px, qy - py);
+        while (rest <= len) {
+          const k = len ? rest / len : 0, x = px + (qx - px) * k, y = py + (qy - py) * k;
+          rest += STEP;
+          const c = x / CW | 0, l = y / CH | 0;
+          if (c < 0 || l < 0 || c >= COLS || l >= ROWS || P[o+2] < zbuf[l * COLS + c] - .028) { count++; continue; }
+          const slot = (y / q5 | 0) * qw + (x / q5 | 0);
+          if (busy[slot]) { count++; continue; }
+          busy[slot] = 1;
+          let ang = Math.atan2(qy - py, qx - px);
+          if (Math.cos(ang) < 0) ang += Math.PI;  // щоб слова не були догори дриґом
+          const v = S3[Math.floor(o / row) * (n + 1) + (o % row) / 3];
+          placed.push(x, y, (qx - px < 0 ? atlas.n * 1000 - count : count) % atlas.n,
+            ((Math.round(ang / (2 * Math.PI) * ANGLES) % ANGLES) + ANGLES) % ANGLES, clamp(edge ? v * .45 + .62 : v * .95 + .2));
+          count++;
+        }
+        rest -= len; px = qx; py = qy;
+      }
+    };
+    const mid = (n >> 1) * 3;
+    let length = 0;
+    for (let j = 1; j <= n; j++) length += Math.hypot(X(j * row + mid) - X((j-1) * row + mid), Y(j * row + mid) - Y((j-1) * row + mid));
+    const rows = Math.max(1, Math.floor(length / LINE));
+    for (let r = edges ? 0 : 1; r < (edges ? 1 : rows); r++) {
+      const iu = Math.round((.94 - r / rows * .9) * n);
+      line(j => iu * row + j * 3, r === 0);       // верхній рядок — світлий край пелюстки
+    }
+  }
+  for (let q = 0; q < placed.length; q += 5) {
+    paint(placed[q], placed[q+1], placed[q+4], time, reveal);
+    placed[q+4] = (out[0] << 16) | (out[1] << 8) | (out[2] | 0);
+  }
+}
+
+const letters = (alpha) => {
+  for (let q = 0; q < placed.length; q += 5) {
+    const rgb = placed[q+4];
+    blit(placed[q+2], placed[q+3], placed[q], placed[q+1], rgb >> 16, rgb >> 8 & 255, rgb & 255, alpha);
+  }
+};
+
+// жовта серцевина: сердечка спіраллю, світліші до центру
+function heart(f, t, alpha, put = blit){
+  const R = f.scale * .13, x0 = CX, y0 = CY + S * f.lift - f.scale * .2 * cp, N = 70;
+  for (let i = N - 1; i >= 0; i--) {
+    const q = Math.sqrt((i + .5) / N), a = i * 2.39996 + t * .18;
+    put(5, 0, x0 + Math.cos(a) * R * q, y0 + Math.sin(a) * R * q * mix(.6, .9, f.bloom),
+      255, Math.round(mix(232, 178, q)), Math.round(mix(110, 0, q)), alpha);
+  }
+}
+
+let parts = null;
+function drawFlower(t){
+  buf.fill(0);
+  grid();
+  if (t < FADE_AT) {
+    parts = null;
+    const f = build(t);
+    const fade = ease((t - .2) / 1.2), reveal = ease((t - REVEAL_AT) / 2);
+    underlay(t, reveal, fade);
+    words(f, t, reveal);
+    letters(fade);
+    const stamen = ease((f.bloom - .7) / .25) * fade;   // жовта серцевина лишається й під час ілюзії
+    if (stamen > 0) heart(f, t, stamen);
+  } else {
+    if (!parts) {                                        // квітка розсипається на літери
+      const f = build(FADE_AT); words(f, FADE_AT, 1); parts = [];
+      for (let q = 0; q < placed.length; q += 5) {
+        const x = placed[q], y = placed[q+1], rgb = placed[q+4], id = q / 5;
+        const a = Math.atan2(y - CY, x - CX) + 1.1 + rand(id) * .6, speed = 18 + 55 * rand(id + 1);
+        parts.push({ x, y, vx: Math.cos(a) * speed + 30, vy: Math.sin(a) * speed - 55, g: placed[q+2], ang: placed[q+3],
+          rgb: [rgb >> 16, rgb >> 8 & 255, rgb & 255], d: clamp((y - CY + S) / (2 * S)) * .9 + rand(id + 2) * .45 });
+      }
+      heart(f, FADE_AT, 1, (g, ang, x, y, r, gr, b) => {   // жовта серцевина летить останньою
+        const id = parts.length, a = rand(id) * 6.28, speed = 15 + 45 * rand(id + 1);
+        parts.push({ x, y, vx: Math.cos(a) * speed + 30, vy: Math.sin(a) * speed - 55, g, ang, rgb: [r, gr, b], d: 1 + rand(id + 2) * .4 });
+      });
+    }
+    const dt = t - FADE_AT;
+    for (const p of parts) {
+      const k = Math.max(0, dt - p.d), a = clamp(1 - k / 2.1);
+      if (!a) continue;
+      blit(p.g, p.ang, p.x + p.vx * k * (1 + k), p.y + p.vy * k - 70 * k * k + Math.sin(k * 3 + p.x * .05) * 14 * k, p.rgb[0], p.rgb[1], p.rgb[2], a);
+    }
+  }
+  fx.putImageData(image, 0, 0);
+}
+
+function petalsFall(time){
+  fx.setTransform(DPR, 0, 0, DPR, 0, 0); fx.fillStyle = '#e8607c';
+  for (let i = 0; i < 14; i++) {
+    const a = rand(i + 9), b = rand(i + 31);
+    const y = ((time * (14 + 22 * b) + a * H * 1.3) % (H * 1.15)) - H * .08;
+    const x = b * W + Math.sin(time * (.5 + a) + i) * 22;
+    fx.globalAlpha = .18 + .4 * a;
+    fx.beginPath(); fx.ellipse(x, y, 3 + 4 * a, (2 + 2.6 * a) * (.45 + .55 * Math.abs(Math.sin(time + i))), time * (a - .5) * 1.8 + i, 0, 7); fx.fill();
+  }
+  fx.globalAlpha = 1; fx.setTransform(1, 0, 0, 1, 0, 0);
+}
+
+function draw(time){
+  drawFlower(time % LOOP);
+  gx.clearRect(0, 0, glow.width, glow.height); gx.drawImage(flower, 0, 0, glow.width, glow.height);
+  petalsFall(time);
+}
+
+resize(); addEventListener('resize', () => { resize(); parts = null; if (still !== null) draw(still); });
+window.Telegram?.WebApp?.expand?.();
+const still = q.has('t') ? +q.get('t') : matchMedia('(prefers-reduced-motion: reduce)').matches ? 9.5 : null;
+if (q.has('bench')) {   // середній час кадру, мс: для перевірки продуктивності
+  grid(); let s0 = performance.now(); for (let i = 0; i < 5; i++) build(9); const bt = (performance.now() - s0) / 5 | 0;
+  document.title = 'build:' + bt + ' ' + [1, 4, 5.5, 9, 12].map(t => { draw(t); const s = performance.now(); for (let i = 0; i < 5; i++) draw(t + i * .016); return t + 's:' + ((performance.now() - s) / 5 | 0); }).join(' ');
+}
+else if (still !== null) draw(still);
+else { const t0 = performance.now(); (function tick(now){ draw(Math.max(0, now - t0) / 1000); requestAnimationFrame(tick); })(t0); }
+</script>
+</body>
+</html>
